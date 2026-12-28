@@ -18,6 +18,7 @@ browser real-time loop; `--check` = on-demand status push.
 """
 
 import argparse
+import visabida
 import datetime as dt
 import errno
 import http.client
@@ -95,6 +96,7 @@ STATE_FILE = Path(_env("STATE") or Path(__file__).with_name("state.json"))
 HISTORY_FILE = Path(_env("HISTORY") or Path(__file__).with_name("history.jsonl"))
 _today = _env("TODAY")
 TODAY = dt.date.fromisoformat(_today) if _today else dt.date.today()
+VISABIDA = _env("VISABIDA", "false").strip().lower() in ("1", "yes", "true", "on")
 URL = "https://qmq.app"
 BOOKING_URL = "https://www.usvisascheduling.com/"
 
@@ -221,11 +223,18 @@ def _wanted(record: dict) -> bool:
     return bool(record.get("visa", "").startswith(VISA_PREFIX))
 
 
+def history_key(record: dict) -> str:
+    # Preserve the existing unprefixed QMQ history across upgrades.
+    key = f"{record.get('city')}|{record.get('visa')}"
+    source = record.get("source", "QMQ")
+    return key if source == "QMQ" else f"{source}|{key}"
+
+
 def dedup_records(data: dict) -> list:
     """The marquee repeats itself for seamless scrolling -- drop duplicates."""
     seen, out = set(), []
     for r in data.get("records", []):
-        key = f"{r.get('city')}|{r.get('visa')}|{r.get('date')}"
+        key = (history_key(r), r.get("date"))
         if key in seen:
             continue
         seen.add(key)
@@ -246,6 +255,8 @@ def find_matches(records: list, cutoff: dt.date) -> list:
         if d <= cutoff:
             matches.append({"city": r["city"], "visa": r["visa"],
                             "date": r["date"], "age": r.get("age", "")})
+            if r.get("source"):
+                matches[-1]["source"] = r["source"]
     matches.sort(key=lambda m: (m["date"], m["city"]))
     return matches
 
@@ -428,11 +439,14 @@ def bark_release_message(matches: list) -> tuple[str, str]:
         by_location.setdefault((match["city"], match["visa"]), set()).add(match["date"])
     cities = {city for city, _ in by_location}
     title = f"{next(iter(cities)) if len(cities) == 1 else ''}美签发现新号源！"
-    lines = []
+    lines = [f"来源：{matches[0].get('source', 'QMQ')}"]
     for (city, visa), dates in by_location.items():
         lines.extend((f"签证类型：{visa}", f"领事馆：{city}", f"可预约日期：{min(dates)}"))
         if len(dates) > 1:
             lines[-1] += f"（最早日期，本批共 {len(dates)} 个日期）"
+    for m in matches:
+        if m.get("source") == "VisaBida":
+            lines.append(f"必达美签 {m['city']} {m['date']} · {m['age']} 观测")
     lines.append("请尽快进入官网查看并预约。日期以官网为准。")
     return title, "\n".join(lines)
 
@@ -445,7 +459,8 @@ def notify(title: str, body: str, *, priority: str = "urgent", alert_records=())
                 message = bark_release_message(alert_records) if alert_records else (title, body)
                 sent = push_bark(*message)
             elif channel == "ntfy":
-                sent = (push_repeated(title, body) if alert_records
+                click = BOOKING_URL if any(m.get("source") == "VisaBida" for m in alert_records) else URL
+                sent = (push_repeated(title, body, click) if alert_records
                         else push(title, body, priority=priority))
             else:
                 print("[notify] invalid VISA_NOTIFY_CHANNELS entry; use bark or ntfy", flush=True)
@@ -467,9 +482,66 @@ def notify(title: str, body: str, *, priority: str = "urgent", alert_records=())
 # --------------------------------------------------------------------------- #
 # Core check
 # --------------------------------------------------------------------------- #
+def collect(page=None):
+    """An unavailable source cannot erase the other."""
+    try:
+        data = render_and_extract(page) if page is not None else scrape()
+    except Exception as exc:
+        data = {"error": str(exc) or type(exc).__name__}
+    if not VISABIDA:
+        return data
+    records, errors = [], []
+    if data.get("error"):
+        errors.append("QMQ: " + str(data["error"]))
+    else:
+        records.extend(data["records"])
+    state = load_state()
+    cache = state.setdefault("visabida", {})
+    before = cache.get("attempt")
+    try:
+        extra = visabida.snapshot(cache, dt.datetime.now(dt.timezone.utc))
+    except ValueError as exc:
+        errors.append(f"VisaBida: {exc}")
+        if data.get("error"):
+            return {"error": "; ".join(errors)}
+    else:
+        records.extend(extra)
+        print(f"[VisaBida] {len(extra)} current earliest dates", flush=True)
+    finally:
+        if cache.get("attempt") != before:
+            save_state(state)
+    for warning in errors:
+        print(f"[source unavailable] {warning}", flush=True)
+    return {"records": records, "warnings": errors}
+
+
+def signal_note(record):
+    if record.get("source") == "VisaBida":
+        return f"必达美签 VisaBida · {record['age']} 观测"
+    return record["age"] + " ago" if record["age"] else ""
+
+
+def notify_batch(source, batch, stamp):
+    # Group by location: city -> [(visa, date, age)], earliest date first.
+    by_city: dict = {}
+    for m in batch:
+        by_city.setdefault(m["city"], []).append(m)
+    lines = [f"来源：{source}"]
+    for c in sorted(by_city, key=lambda c: min(x["date"] for x in by_city[c])):
+        items = sorted(by_city[c], key=lambda x: x["date"])
+        parts = ", ".join(f"{x['visa']} {x['date']}"
+                          + (f" ({signal_note(x)})" if x["age"] else "") for x in items)
+        lines.append(f"{c}: {parts}")
+    n = len(batch)
+    title = f"‼️ {VISA_PREFIX} 放号信号 · {n} 条 by {CUTOFF}"
+    print(f"[{stamp}] NEW RELEASE SIGNALS: " + " | ".join(lines), flush=True)
+    notify(title, "\n".join(lines), alert_records=batch)
+
+
+
 def check_and_notify(data: dict, verbose: bool = True) -> None:
     """Given extracted data: log status, and push on genuinely NEW qualifying
-    records (city+visa+date not alerted before)."""
+    records (source+city+visa+date not alerted before)."""
     cutoff = dt.date.fromisoformat(CUTOFF)
     stamp = dt.datetime.now().isoformat(timespec="seconds")
 
@@ -479,7 +551,7 @@ def check_and_notify(data: dict, verbose: bool = True) -> None:
         return
 
     records = dedup_records(data)
-    ages = [parse_age_minutes(r.get("age", "")) for r in records]
+    ages = [parse_age_minutes(r.get("age", "")) for r in records if r.get("source", "QMQ") == "QMQ"]
     ages = [a for a in ages if a is not None]
     freshest = min(ages) if ages else None
     if freshest is None:
@@ -496,7 +568,7 @@ def check_and_notify(data: dict, verbose: bool = True) -> None:
         if matches:
             print(f"[{stamp}] {target_label()} release signals by {cutoff}:")
             for m in matches:
-                print(f"    {m['city']} {m['visa']} -> {m['date']} ({m['age']} ago)")
+                print(f"    {m['city']} {m['visa']} -> {m['date']} ({signal_note(m)})")
         else:
             earliest = {}
             for r in records:
@@ -515,10 +587,10 @@ def check_and_notify(data: dict, verbose: bool = True) -> None:
     state = load_state()
     known = state["known"]
 
-    # A record is NEW if we have never alerted this city+visa+date combination.
+    # A record is NEW if we have never alerted this source+city+visa+date combination.
     # "known" is cumulative: a rotated-out date is still known if it reappears.
     new_hits = [m for m in matches
-                if m["date"] not in known.get(f"{m['city']}|{m['visa']}", [])]
+                if m["date"] not in known.get(history_key(m), [])]
 
     if not state.get("fresh"):
         # First run with the v2 format (or after a state reset): capture a
@@ -526,28 +598,19 @@ def check_and_notify(data: dict, verbose: bool = True) -> None:
         print(f"[{stamp}] baseline captured ({len(matches)} existing qualifying records) "
               f"-- alerts start from the next check", flush=True)
         state["fresh"] = True
-    elif new_hits:
-        # Group by location: city -> [(visa, date, age)], earliest date first.
-        by_city: dict = {}
-        for m in new_hits:
-            by_city.setdefault(m["city"], []).append(m)
-        lines = []
-        for c in sorted(by_city, key=lambda c: min(x["date"] for x in by_city[c])):
-            items = sorted(by_city[c], key=lambda x: x["date"])
-            parts = ", ".join(f"{x['visa']} {x['date']}"
-                              + (f" ({x['age']} ago)" if x["age"] else "") for x in items)
-            lines.append(f"{c}: {parts}")
-        n = len(new_hits)
-        title = f"‼️ {VISA_PREFIX} 放号信号 · {n} 条 by {CUTOFF}"
-        print(f"[{stamp}] NEW RELEASE SIGNALS: " + " | ".join(lines), flush=True)
-        notify(title, "\n".join(lines), alert_records=new_hits)
+    else:
+        batches = {}
+        for match in new_hits:
+            batches.setdefault(match.get("source", "QMQ"), []).append(match)
+        for source, batch in batches.items():
+            notify_batch(source, batch, stamp)
 
     # Keep the existing seen-record policy across channels. A push failure must
     # not cause a later check to resend the same alert to a successful channel.
     for m in matches:
-        known.setdefault(f"{m['city']}|{m['visa']}", [])
-        if m["date"] not in known[f"{m['city']}|{m['visa']}"]:
-            known[f"{m['city']}|{m['visa']}"].append(m["date"])
+        dates = known.setdefault(history_key(m), [])
+        if m["date"] not in dates:
+            dates.append(m["date"])
     prune_known(state)
 
     # Tell the user when the feed pipe recovers / freezes. While the source is
@@ -648,7 +711,7 @@ def build_status(records: list) -> tuple:
             lines.append((None, f"{city}: no records"))
             continue
         earliest = items[0]["date"]
-        detail = ", ".join(f"{r['visa']} {r['date']} ({r['age']})" for r in items[:4])
+        detail = ", ".join(f"{r['visa']} {r['date']} ({signal_note(r) if r.get('source') == 'VisaBida' else 'QMQ ' + r['age']})" for r in items[:4])
         extra = f" +{len(items) - 4}" if len(items) > 4 else ""
         mark = " ✓" if dt.date.fromisoformat(earliest) <= cutoff else ""
         lines.append((dt.date.fromisoformat(earliest),
@@ -667,20 +730,15 @@ def run_check(page=None) -> int:
     second Chromium just to answer a command.
     """
     stamp = dt.datetime.now().isoformat(timespec="seconds")
-    try:
-        data = render_and_extract(page) if page is not None else scrape()
-    except Exception as e:
-        reason = str(e) or e.__class__.__name__
-        print(f"[{stamp}] STATUS: SCRAPE_FAILED ({reason})", flush=True)
-        notify(f"{VISA_PREFIX} status unavailable", f"Could not read qmq.app: {reason}",
-               priority="default")
-        return 0
+    data = collect(page)
     if data.get("error"):
         print(f"[{stamp}] STATUS: EXTRACT_FAILED ({data['error']})", flush=True)
         notify(f"{VISA_PREFIX} status unavailable", f"Extract failed: {data['error']}",
                priority="default")
         return 0
     title, body = build_status(dedup_records(data))
+    for warning in data.get("warnings", []):
+        body += "\n" + warning
     print(f"[{stamp}] {title}\n" + "\n".join("    " + b for b in body.split("\n")), flush=True)
     # A single status push per channel leaves the slot alert dedup state alone.
     notify(title, body, priority="default")
@@ -688,16 +746,7 @@ def run_check(page=None) -> int:
 
 
 def run_once() -> int:
-    try:
-        data = scrape()
-    except Exception as e:
-        # Soft-fail: keep a scheduled run "green" so we don't spam failure emails
-        # on a transient Cloudflare block / timeout. A persistent block shows in logs.
-        stamp = dt.datetime.now().isoformat(timespec="seconds")
-        reason = str(e) or e.__class__.__name__
-        print(f"[{stamp}] STATUS: SCRAPE_FAILED ({reason}) -- site unreadable this run", flush=True)
-        return 0
-    check_and_notify(data)
+    check_and_notify(collect())
     return 0
 
 
@@ -742,7 +791,7 @@ def run_watch(interval: int, recycle: int = 40) -> int:
                 n += 1
                 started = time.monotonic()
                 try:
-                    check_and_notify(render_and_extract(page))
+                    check_and_notify(collect(page))
                 except Exception as e:
                     stamp = dt.datetime.now().isoformat(timespec="seconds")
                     reason = str(e) or e.__class__.__name__

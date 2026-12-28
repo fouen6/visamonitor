@@ -6,6 +6,35 @@ can send a phone notification through Bark, ntfy, or both. Chromium renders the
 feed cards. You can use GitHub Actions and Bark's public server without a VPS or
 US visa scheduling credentials.
 
+## Optional second source — VisaBida
+
+Set the GitHub Actions repository **Variable** `VISA_VISABIDA=true` to add
+[VisaBida's public calendar](https://visabida.com/slots) to QMQ. Set
+`VISA_TYPE=B1/B2` for visitor visas. Unset or false keeps QMQ alone.
+For a local run after installing the dependencies:
+
+```sh
+VISA_VISABIDA=true VISA_TYPE=B1/B2 python3 monitor.py --once
+```
+
+- Works with `--once`, `--watch` and `--check`. The public calendar supplies
+  only the earliest ordinary interview date per city and visa type. Blank or
+  missing observations do not establish that a consulate has no slots.
+- The monitor caches each attempt (including failures) for one hour in
+  `state.json`, shared across checks using that state. It skips dates in the
+  past and observations 24 hours old or older, using Beijing time.
+  No credentials, private API, or extension are needed.
+- QMQ and VisaBida send separate batches labeled with their source, even
+  for identical dates. Each source remembers its own city/visa/date history.
+  Existing unlabelled history is treated as QMQ. A new state silently captures a baseline.
+  Enabling the calendar with existing history may alert on unseen dates.
+  Status checks can update the cache without marking dates as alerted.
+- VisaBida alerts include the observation time. ntfy opens the official
+  booking site for batches including VisaBida. Verify availability there.
+  One failed source leaves the other active. QMQ freshness checks remain
+  independent. See [data notes](https://visabida.com/data-methodology)
+  and [terms](https://visabida.com/terms.html) before enabling.
+
 ### What an alert looks like
 
 Bark sends one notification per new batch. Each consulate and visa type shows its
@@ -13,6 +42,7 @@ earliest date and, when applicable, how many dates were found in the batch.
 
 ```
 上海美签发现新号源！
+来源：QMQ
 签证类型：B1/B2
 领事馆：上海
 可预约日期：2027-01-15

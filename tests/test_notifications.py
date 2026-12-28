@@ -90,6 +90,18 @@ class NotificationTests(unittest.TestCase):
         self.assertNotIn(TEST_KEY, self.log.getvalue())
         self.assertNotIn(TEST_KEY, self.state.read_text())
 
+    def test_identical_date_from_both_sources_has_two_labeled_batches(self):
+        vb = dict(record(), source="VisaBida", age="01-01 08:00 北京时间")
+        with mock.patch.multiple(monitor, NOTIFY_CHANNELS=("ntfy", "bark"), PUSH_REPEAT=1):
+            self.check()
+            self.check(record(), vb, record(), vb)
+            self.check(vb, record())
+        bark = [json.loads(c.args[0].data)["body"] for c in self.bark.call_args_list]
+        ntfy = [c.args[0].data.decode() for c in self.ntfy.call_args_list]
+        for messages in (bark, ntfy):
+            self.assertEqual([m.splitlines()[0] for m in messages], ["来源：QMQ", "来源：VisaBida"])
+            self.assertTrue(all("2027-01-15" in m for m in messages))
+
     def test_missing_bark_key_does_not_make_a_request(self):
         with mock.patch.object(monitor, "BARK_KEY", ""):
             self.assertFalse(monitor.notify("Test", "Test"))

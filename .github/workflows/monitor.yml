@@ -69,6 +69,7 @@ jobs:
           VISA_NOTIFY_CHANNELS: ${{ vars.VISA_NOTIFY_CHANNELS }}
           VISA_BARK_SERVER: ${{ vars.VISA_BARK_SERVER }}
           VISA_BARK_LEVEL: ${{ vars.VISA_BARK_LEVEL }}
+          VISA_VISABIDA: ${{ vars.VISA_VISABIDA }}
           VISA_CITIES: ${{ vars.VISA_CITIES }}
           VISA_TYPE: ${{ vars.VISA_TYPE }}
           VISA_DESC: ${{ vars.VISA_DESC }}
