@@ -1,0 +1,104 @@
+"""Single-target GitHub Actions runner for the public feeds in monitor.py."""
+import datetime as dt
+import json
+import os
+import sys
+from pathlib import Path
+
+import monitor
+import visabida
+
+FEED = Path("observations.json")
+
+
+def check_target():
+    city = os.environ.get("VISA_CITIES", "").strip()
+    visa = os.environ.get("VISA_TYPE", "").strip()
+    if not city or not visa or monitor.CITIES != [city] or monitor.VISA_PREFIX != visa:
+        raise SystemExit("Set one VISA_CITIES and one VISA_TYPE in Actions secrets.")
+
+
+def observations(data, today):
+    """Keep successful sources separate. A failed read must not clear its history."""
+    if data.get("error"):
+        raise RuntimeError("Both public sources failed")
+    unavailable = {w.split(":", 1)[0] for w in data.get("warnings", [])}
+    result = {name: {} for name in ("QMQ", "VisaBida") if name not in unavailable}
+    for row in data["records"]:
+        source = row.get("source", "QMQ")
+        if source not in result or row["city"] != monitor.CITIES[0] or row["visa"] != monitor.VISA_PREFIX:
+            continue
+        try:
+            day = dt.date.fromisoformat(row["date"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if day < today:
+            continue
+        age = monitor.parse_age_minutes(row.get("age", "")) if source == "QMQ" else None
+        days = result[source]
+        old = days.get(day.isoformat())
+        if old is None or (age is not None and age < old):
+            days[day.isoformat()] = age
+    return result
+
+
+def new_signals(current, previous):
+    """Re-alert for a reopened calendar date or a more recent grab for that day."""
+    hits = {}
+    for source, days in current.items():
+        # A new feed's old success stories should not trigger a flood on setup.
+        if source == "QMQ" and source not in previous:
+            continue
+        prior = previous.get(source, {})
+        for day, age in days.items():
+            old = prior.get(day)
+            if day not in prior or (age is not None and old is not None and age < old):
+                hits.setdefault(day, []).append(source)
+    return hits
+
+
+def send(title, body):
+    if not monitor.BARK_KEY or monitor.NOTIFY_CHANNELS != ("bark",):
+        raise SystemExit("Check VISA_BARK_KEY and the Bark channel in Actions settings.")
+    if not monitor.push_bark(title, body):
+        raise SystemExit("Bark rejected the notification. Check the key and retry.")
+    print("[bark] API accepted (code 200)")
+
+
+def main(mode):
+    check_target()
+    target = monitor.target_label()
+    if mode == "test-push":
+        send("美签提醒 · 推送测试", f"监测目标 {target}。这是部署测试消息，未触发放号提醒。")
+        return
+    if mode == "fetch":
+        now = dt.datetime.now(visabida.BEIJING)
+        current = observations(monitor.collect(), now.date())
+        for source, days in current.items():
+            print(f"{source}: read OK, matching dates = {len(days)}")
+        FEED.write_text(json.dumps(current), encoding="utf-8")
+        return
+    if mode not in ("monitor", "diagnostics"):
+        raise SystemExit("Unknown mode")
+    current = json.loads(FEED.read_text(encoding="utf-8"))
+    state = monitor.load_state()
+    prior = state.setdefault("signals", {})
+    hits = new_signals(current, prior)
+    print(f"Previous state restored: {bool(prior)}. New date signals: {len(hits)}.")
+    if mode == "diagnostics":
+        return
+    if not monitor.BARK_KEY or monitor.NOTIFY_CHANNELS != ("bark",):
+        raise SystemExit("Set VISA_BARK_KEY and select Bark before monitoring.")
+    if hits:
+        lines = [f"{day} · {' / '.join(hits[day])}" for day in sorted(hits)]
+        lines.append("公开平台出现新记录，点此到官方预约系统确认余号。")
+        send(f"{target} · 美签放号提醒", "\n".join(lines))
+    # Only advance after delivery. Keep the last snapshot for unavailable feeds.
+    prior.update(current)
+    state["last_checked"] = dt.datetime.now(visabida.BEIJING).isoformat(timespec="seconds")
+    monitor.save_state(state)
+    print("Monitoring state saved.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

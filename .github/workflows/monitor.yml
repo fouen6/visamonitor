@@ -1,24 +1,18 @@
-name: visaMonitor F-1
+name: Visa monitor · Bark
 
-# Every 5 minutes, offset by 2 minutes to avoid the top of the hour.
-# NOTE: GitHub may delay scheduled runs under load, so real
-# cadence can drift to 5-15 min. Keep this repo PUBLIC so Actions minutes stay
-# free (a 5-min cron would blow the 2,000-min/month private-repo budget).
 on:
   schedule:
     - cron: "2-57/5 * * * *"
-  # Run on demand from the Actions tab (or the GitHub mobile app) -- handy when
-  # your local watcher isn't running, since only it can answer ntfy commands.
   workflow_dispatch:
     inputs:
       mode:
-        description: "monitor = check for new signals; status = push a snapshot; test-push = test notification delivery"
+        description: "Check for new dates, test Bark, or check public sources without sending a notification"
         type: choice
         default: monitor
-        options: [monitor, status, emergency-status, test-push]
+        options: [monitor, test-push, diagnostics]
 
 concurrency:
-  group: visamonitor
+  group: visa-monitor
   cancel-in-progress: false
 
 permissions:
@@ -27,72 +21,62 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    # Official Playwright image, pinned to the same version as requirements.txt.
-    # It ships the BROWSERS pre-installed at /ms-playwright, but not the
-    # playwright *Python package* on /usr/bin/python -- so we pip install that
-    # below (fast, a few seconds; no browser download needed).
-    container:
-      image: mcr.microsoft.com/playwright/python:v1.61.0-noble
-    timeout-minutes: 8
+    timeout-minutes: 5
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Install Playwright Python package
+      - name: Send one Bark test
+        if: inputs.mode == 'test-push'
+        env:
+          VISA_BARK_KEY: ${{ secrets.VISA_BARK_KEY }}
+          VISA_CITIES: ${{ secrets.VISA_CITIES }}
+          VISA_TYPE: ${{ secrets.VISA_TYPE }}
+          VISA_NOTIFY_CHANNELS: bark
+        run: python3 scheduled.py test-push
+
+      - name: Install feed reader
         if: inputs.mode != 'test-push'
-        run: |
-          python -m pip --version >/dev/null 2>&1 || python -m ensurepip --upgrade
-          python -m pip install --no-cache-dir --break-system-packages -r requirements.txt \
-            || python -m pip install --no-cache-dir -r requirements.txt
-          python -c "import playwright; print('playwright import OK')"
+        run: python3 -m pip install --disable-pip-version-check -q -r requirements.txt
 
-      # Restore the "what have I already alerted" state from the last run so we
-      # don't push the same date twice. Rolling key: newest cache wins.
-      - name: Restore monitor state
+      - name: Run offline tests
+        if: github.event_name == 'workflow_dispatch' && inputs.mode != 'test-push'
+        run: python3 -m unittest discover -s tests -q
+
+      - name: Restore last observation
         if: inputs.mode != 'test-push'
         uses: actions/cache/restore@v4
         with:
           path: state.json
-          key: visamonitor-state-${{ github.run_id }}
+          key: signal-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            visamonitor-state-
+            signal-v1-
 
-      - name: Check availability
-        # Search criteria come from repo Variables (Settings > Secrets and
-        # variables > Actions > Variables) so this public workflow file does not
-        # disclose what you are personally watching. The push topic is a Secret.
+      - name: Read public feeds
+        if: inputs.mode != 'test-push'
         env:
-          PLAYWRIGHT_BROWSERS_PATH: /ms-playwright   # use the image's pre-installed browsers
-          VISA_NTFY_TOPIC: ${{ secrets.VISA_NTFY_TOPIC }}
-          VISA_EMAIL: ${{ secrets.VISA_EMAIL }}          # optional e-mail copy of alerts
-          VISA_NTFY_TOKEN: ${{ secrets.VISA_NTFY_TOKEN }}  # required for e-mail forwarding
-          VISA_BARK_KEY: ${{ secrets.VISA_BARK_KEY }}
-          VISA_NOTIFY_CHANNELS: ${{ vars.VISA_NOTIFY_CHANNELS }}
-          VISA_BARK_SERVER: ${{ vars.VISA_BARK_SERVER }}
-          VISA_BARK_LEVEL: ${{ vars.VISA_BARK_LEVEL }}
+          VISA_CITIES: ${{ secrets.VISA_CITIES }}
+          VISA_TYPE: ${{ secrets.VISA_TYPE }}
           VISA_VISABIDA: ${{ vars.VISA_VISABIDA }}
-          VISA_CITIES: ${{ vars.VISA_CITIES }}
-          VISA_TYPE: ${{ vars.VISA_TYPE }}
-          VISA_DESC: ${{ vars.VISA_DESC }}
-          VISA_DESC_BY_CITY: ${{ vars.VISA_DESC_BY_CITY }}
-          VISA_CUTOFF: ${{ vars.VISA_CUTOFF }}
-          VISA_INCLUDE_EMERGENCY: ${{ vars.VISA_INCLUDE_EMERGENCY }}
-          VISA_EMERGENCY_TYPES: ${{ vars.VISA_EMERGENCY_TYPES }}
-          VISA_PUSH_REPEAT: ${{ vars.VISA_PUSH_REPEAT }}
-          VISA_PUSH_INTERVAL: ${{ vars.VISA_PUSH_INTERVAL }}
-          MONITOR_MODE: ${{ inputs.mode }}
-          PYTHONUTF8: "1"
-        # Scheduled runs have no inputs, so mode is empty -> "monitor".
-        run: |
-          case "$MONITOR_MODE" in
-            test-push)        python monitor.py --test-push ;;
-            status)           python monitor.py --check ;;
-            emergency-status) python monitor.py --check --emergency ;;
-            *)                python monitor.py --once ;;
-          esac
+        run: python3 scheduled.py fetch
 
-      - name: Save monitor state
-        if: always() && inputs.mode != 'test-push'
+      - name: Check dates and send new alerts
+        if: inputs.mode != 'test-push'
+        env:
+          VISA_BARK_KEY: ${{ secrets.VISA_BARK_KEY }}
+          VISA_CITIES: ${{ secrets.VISA_CITIES }}
+          VISA_TYPE: ${{ secrets.VISA_TYPE }}
+          VISA_NOTIFY_CHANNELS: ${{ vars.VISA_NOTIFY_CHANNELS }}
+          MONITOR_MODE: ${{ inputs.mode }}
+        run: python3 scheduled.py "${MONITOR_MODE:-monitor}"
+
+      - name: Save deduplication state
+        if: success() && (inputs.mode == 'monitor' || github.event_name == 'schedule')
         uses: actions/cache/save@v4
         with:
           path: state.json
-          key: visamonitor-state-${{ github.run_id }}
+          key: signal-v1-${{ github.run_id }}-${{ github.run_attempt }}

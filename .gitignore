@@ -4,3 +4,4 @@
 __pycache__/
 history.jsonl
 state.json
+observations.json
