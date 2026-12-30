@@ -78,6 +78,52 @@ class ScheduledTest(unittest.TestCase):
             collect.assert_not_called()
             save.assert_not_called()
 
+    def test_five_minute_spaced_checks_include_fetch_and_delivery_time(self):
+        elapsed = 0
+        starts = []
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def fetch(command, env):
+            self.assertEqual(command[-1], "fetch")
+            self.assertNotIn("VISA_BARK_KEY", env)
+            starts.append(elapsed)
+            advance(8)
+            return scheduled.subprocess.CompletedProcess(command, 0)
+
+        with patch.dict("os.environ", {"VISA_BARK_KEY": "unit-test"}), \
+                patch.object(scheduled.subprocess, "run", side_effect=fetch), \
+                patch.object(scheduled.time, "monotonic", side_effect=lambda: elapsed), \
+                patch.object(scheduled.time, "sleep", side_effect=advance), \
+                patch.object(scheduled, "main", side_effect=lambda mode: advance(2)) as check:
+            scheduled.run_checks("monitor")
+        self.assertEqual(starts, [0, 60, 120, 180, 240])
+        self.assertEqual(elapsed, 250)
+        self.assertEqual(check.call_count, 5)
+
+    def test_failed_fetch_skips_old_feed_and_retries_on_next_tick(self):
+        with patch.object(scheduled.subprocess, "run") as fetch, \
+                patch.object(scheduled.time, "sleep") as sleep, \
+                patch.object(scheduled, "main") as check:
+            fetch.side_effect = [scheduled.subprocess.CompletedProcess([], code)
+                                 for code in (0, 1, 0, 0, 1)]
+            with self.assertRaises(SystemExit):
+                scheduled.run_checks("monitor")
+            self.assertEqual(check.call_count, 3)
+            self.assertEqual(sleep.call_count, 4)
+
+    def test_diagnostics_only_reads_once(self):
+        with patch.object(scheduled.subprocess, "run") as fetch, \
+                patch.object(scheduled.time, "sleep") as sleep, \
+                patch.object(scheduled, "main") as check:
+            fetch.return_value.returncode = 0
+            scheduled.run_checks("diagnostics")
+            fetch.assert_called_once()
+            check.assert_called_once_with("diagnostics")
+            sleep.assert_not_called()
+
     def test_bark_device_key_or_app_link(self):
         self.assertEqual(scheduled.device_key("  sample-unit-key "), "sample-unit-key")
         self.assertEqual(scheduled.device_key("https://api.day.app/sample-unit-key/body?group=1"), "sample-unit-key")

@@ -2,8 +2,10 @@
 import datetime as dt
 import json
 import os
-import sys
 import re
+import subprocess
+import sys
+import time
 from urllib.parse import urlsplit
 from pathlib import Path
 
@@ -119,5 +121,32 @@ def main(mode):
     print("Monitoring state saved.")
 
 
+def run_checks(mode):
+    """Run five one-minute checks per Actions batch, or one read-only diagnostic."""
+    if mode not in ("monitor", "diagnostics"):
+        raise SystemExit("Unknown checking mode")
+    count = 5 if mode == "monitor" else 1
+    # Playwright and the pages it loads have no need for the Bark key.
+    reader_env = os.environ.copy()
+    reader_env.pop("VISA_BARK_KEY", None)
+    for index in range(count):
+        started = time.monotonic()
+        timestamp = dt.datetime.now(visabida.BEIJING).isoformat(timespec="seconds")
+        print(f"[poll {index + 1}/{count}] {timestamp}", flush=True)
+        read = subprocess.run([sys.executable, __file__, "fetch"], env=reader_env)
+        if read.returncode == 0:
+            main(mode)
+        elif index + 1 == count:
+            raise SystemExit("Public feed read failed on the last check")
+        else:
+            print("::warning::Read failed. Keeping the previous state for the next check.")
+        if index + 1 < count:
+            # Measure start to start so reading and sending do not add to the minute.
+            time.sleep(max(0, 60 - (time.monotonic() - started)))
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if sys.argv[1] == "workflow":
+        run_checks(sys.argv[2])
+    else:
+        main(sys.argv[1])

@@ -21,7 +21,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       TZ: Asia/Shanghai
       PYTHONUTF8: "1"
@@ -56,26 +56,23 @@ jobs:
           restore-keys: |
             signal-v1-
 
-      - name: Read public feeds
-        if: inputs.mode != 'test-push'
-        env:
-          VISA_CITIES: ${{ secrets.VISA_CITIES }}
-          VISA_TYPE: ${{ secrets.VISA_TYPE }}
-          VISA_VISABIDA: ${{ vars.VISA_VISABIDA }}
-        run: python3 scheduled.py fetch
-
-      - name: Check dates and send new alerts
+      - name: Check every minute and send new alerts
+        id: poll
         if: inputs.mode != 'test-push'
         env:
           VISA_BARK_KEY: ${{ secrets.VISA_BARK_KEY }}
           VISA_CITIES: ${{ secrets.VISA_CITIES }}
           VISA_TYPE: ${{ secrets.VISA_TYPE }}
+          VISA_VISABIDA: ${{ vars.VISA_VISABIDA }}
           VISA_NOTIFY_CHANNELS: ${{ vars.VISA_NOTIFY_CHANNELS }}
           MONITOR_MODE: ${{ inputs.mode }}
-        run: python3 scheduled.py "${MONITOR_MODE:-monitor}"
+        run: python3 -u scheduled.py workflow "${MONITOR_MODE:-monitor}"
 
       - name: Save deduplication state
-        if: success() && (inputs.mode == 'monitor' || github.event_name == 'schedule')
+        if: >-
+          !cancelled() && steps.poll.outcome != 'skipped' &&
+          (inputs.mode == 'monitor' || github.event_name == 'schedule') &&
+          hashFiles('state.json') != ''
         uses: actions/cache/save@v4
         with:
           path: state.json

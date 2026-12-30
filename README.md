@@ -10,7 +10,8 @@
 | `diagnostics` | 检查数据源与筛选结果，保留上次提醒记录。 |
 | `test-push` | 发送一条标有“推送测试”的 Bark 消息。 |
 
-工作流按每 5 分钟一次的计划执行，实际间隔取决于 GitHub 调度。运行列表里带 **schedule** 事件的是定时检查。
+每轮 `monitor` 启动后立即查询一次，之后每 60 秒查一次，共查 5 次。每次查到新增信号就推送。
+GitHub Actions 每 5 分钟调度一轮。两轮之间可能因平台排队出现空档。打开运行记录，展开 **Check every minute and send new alerts**，可用 `[poll 1/5]` 到 `[poll 5/5]` 的北京时间核对实际间隔。
 第一次读取 QMQ 会记录已有预约成功日期，之后出现新日期或同日更新的抢位记录时发提醒。
 VisaBida 每小时查询一次公开面谈日历。它首次观测到日期、最早日期变化或号源重新出现时也能触发提醒。
 点开通知前往官方系统确认余号并手动预约。
@@ -170,7 +171,7 @@ mock both notification providers and do not send a device notification.
 
 ## Faster: near-real-time watch mode
 
-GitHub Actions requests a check every five minutes. For a faster reaction, run the
+GitHub Actions runs five checks a minute apart per scheduled batch. For continuous checking, run the
 built-in **watch loop** on an always-on machine (your Mac, or a small VPS). It
 keeps one browser open and re-checks every ~60s:
 
