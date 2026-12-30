@@ -2,7 +2,8 @@ name: Visa monitor · Bark
 
 on:
   schedule:
-    - cron: "2-57/5 * * * *"
+    # Register the schedule on this fork's default branch, away from :00.
+    - cron: "3,8,13,18,23,28,33,38,43,48,53,58 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -26,6 +27,11 @@ jobs:
       TZ: Asia/Shanghai
       PYTHONUTF8: "1"
     steps:
+      - name: Record trigger and runner start
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: echo "Trigger=$EVENT_NAME | runner ready $(date -Is)" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

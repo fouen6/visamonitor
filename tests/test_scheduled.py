@@ -114,6 +114,18 @@ class ScheduledTest(unittest.TestCase):
             self.assertEqual(check.call_count, 3)
             self.assertEqual(sleep.call_count, 4)
 
+    def test_cross_run_gap_is_visible_and_first_read_is_quiet(self):
+        state = {}
+        start = dt.datetime(2026, 1, 1, 8, 0, tzinfo=scheduled.visabida.BEIJING)
+        with patch("builtins.print") as log:
+            scheduled.record_interval(state, start)
+            log.assert_not_called()
+            scheduled.record_interval(state, start + dt.timedelta(seconds=60))
+            self.assertIn("poll: 60", log.call_args.args[0])
+            scheduled.record_interval(state, start + dt.timedelta(seconds=240))
+            self.assertIn("::warning::", log.call_args.args[0])
+            self.assertIn("poll: 180", log.call_args.args[0])
+
     def test_diagnostics_only_reads_once(self):
         with patch.object(scheduled.subprocess, "run") as fetch, \
                 patch.object(scheduled.time, "sleep") as sleep, \

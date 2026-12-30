@@ -86,6 +86,20 @@ def send(title, body):
     print("[bark] API accepted (code 200)")
 
 
+def record_interval(state, started):
+    """Measure gaps across runs using the same restored state as alert deduplication."""
+    previous = state.get("poll_started") or state.get("last_checked")
+    state["poll_started"] = started.isoformat(timespec="seconds")
+    if not previous:
+        return
+    try:
+        gap = round((started - dt.datetime.fromisoformat(previous)).total_seconds())
+    except (TypeError, ValueError):
+        return
+    prefix = "::warning::" if gap > 90 else ""
+    print(f"{prefix}Seconds since previous successful poll: {gap}", flush=True)
+
+
 def main(mode):
     check_target()
     target = monitor.target_label()
@@ -116,6 +130,7 @@ def main(mode):
         send(f"{target} · 美签放号提醒", "\n".join(lines))
     # Only advance after delivery. Keep the last snapshot for unavailable feeds.
     prior.update(current)
+    record_interval(state, dt.datetime.fromtimestamp(FEED.stat().st_mtime, visabida.BEIJING))
     state["last_checked"] = dt.datetime.now(visabida.BEIJING).isoformat(timespec="seconds")
     monitor.save_state(state)
     print("Monitoring state saved.")
