@@ -1,5 +1,33 @@
 # visaMonitor — US visa appointment monitor
 
+## 这个 Fork 的云端部署
+
+打开 [Actions → Visa monitor · Bark](https://github.com/fouen6/visamonitor/actions/workflows/monitor.yml)，点 **Run workflow** 并选择 `main`。
+
+| 运行模式 | 功能 |
+| --- | --- |
+| `monitor` | 检查公开数据，有新记录时推送并保存进度。定时任务也用这个模式。 |
+| `diagnostics` | 检查数据源与筛选结果，保留上次提醒记录。 |
+| `test-push` | 发送一条标有“推送测试”的 Bark 消息。 |
+
+工作流按每 5 分钟一次的计划执行，实际间隔取决于 GitHub 调度。运行列表里带 **schedule** 事件的是定时检查。
+第一次读取 QMQ 会记录已有预约成功日期，之后出现新日期或同日更新的抢位记录时发提醒。
+VisaBida 每小时查询一次公开面谈日历。它首次观测到日期、最早日期变化或号源重新出现时也能触发提醒。
+点开通知前往官方系统确认余号并手动预约。
+
+进入 **Settings → Secrets and variables → Actions** 管理部署配置。
+
+- **Secrets** 中的 `VISA_CITIES` 填一个领馆城市，`VISA_TYPE` 填一个签证类型，`VISA_BARK_KEY` 填设备密钥。
+- **Variables** 中的 `VISA_NOTIFY_CHANNELS` 设为 `bark`，`VISA_VISABIDA` 设为 `true`。
+- 云端入口 [scheduled.py](scheduled.py) 精确匹配城市和签证类型，检查从北京时间当天起的所有日期。
+- 暂停提醒可在 **Actions → Visa monitor · Bark → ⋯ → Disable workflow** 操作。恢复时选 **Enable workflow**。[GitHub 定时任务说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+
+---
+
+## Upstream CLI examples
+
+The following examples describe the original CLI. See the table above for this fork's GitHub Actions modes.
+
 Monitors the public **recent successful grabs** feed on [qmq.app](https://qmq.app).
 When a new record matches your consulate, visa type and date cutoff, GitHub Actions
 can send a phone notification through Bark, ntfy, or both. Chromium renders the
@@ -65,43 +93,12 @@ slot tag.
 | From | How |
 |------|-----|
 | Your phone | Send `status` to your ntfy topic while the local watcher is running with ntfy enabled |
-| GitHub | Actions → **visaMonitor F-1** → **Run workflow** → **status** |
 | Terminal | `python3 monitor.py --check` |
 
-## Set up Bark for Shanghai B1/B2
+## Test Bark from the CLI
 
-1. Install [Bark](https://github.com/Finb/Bark) on your iPhone and copy the device
-   key from the app's push setup. In **Settings → Notifications → Bark**, allow
-   notifications, Lock Screen alerts and Time Sensitive Notifications. If
-   testing in a Focus mode, allow time-sensitive notifications in that Focus
-   as well.
-2. In your GitHub repository, open **Settings → Secrets and variables →
-   Actions → Secrets**. Create a repository secret named `VISA_BARK_KEY` with
-   the device key alone. Keep it out of source files and workflow Variables.
-3. In the **Variables** tab, set the example values below. Set the cutoff to
-   your target date. The last two rows are optional because they match the defaults.
-
-   | Variable | Example |
-   |----------|---------|
-   | `VISA_CITIES` | `上海` |
-   | `VISA_TYPE` | `B1/B2` |
-   | `VISA_CUTOFF` | `2027-01-31` |
-   | `VISA_NOTIFY_CHANNELS` | `bark` |
-   | `VISA_BARK_SERVER` | `https://api.day.app` |
-   | `VISA_BARK_LEVEL` | `timeSensitive` |
-
-4. Commit and push the changes to your repository's default branch. In **Actions**,
-   enable workflows if prompted. Lock your iPhone, then use **visaMonitor F-1 →
-   Run workflow → test-push** from another device. Look for `[bark] push accepted`
-   in **Check availability**, verify the test message appears on the lock screen,
-   and tap it to confirm the official site opens.
-5. Run the workflow again in **monitor** mode and look for `STATUS: OK`. A fresh
-   cache records a baseline. Subsequent runs alert on new matching records.
-   The existing five-minute schedule stays in place. GitHub may delay runs.
-
-`test-push` uses the selected channels and does not scrape qmq.app or touch the
-monitor state. It exits with an error if any selected channel fails. Bark API
-acceptance and iPhone notification display are separate checks.
+Set `VISA_BARK_KEY` in your local environment and choose `VISA_NOTIFY_CHANNELS=bark`.
+Use `python3 monitor.py --test-push` to verify delivery. The phone must allow Bark notifications.
 
 ## Set up ntfy (optional)
 
@@ -173,7 +170,7 @@ mock both notification providers and do not send a device notification.
 
 ## Faster: near-real-time watch mode
 
-The GitHub Actions cron checks every ~5 min. For a faster reaction, run the
+GitHub Actions requests a check every five minutes. For a faster reaction, run the
 built-in **watch loop** on an always-on machine (your Mac, or a small VPS). It
 keeps one browser open and re-checks every ~60s:
 
@@ -259,7 +256,7 @@ cutoff / topic) or the `--watch 60` interval in
 
 ## Pause / stop
 
-Repo → **Actions → visaMonitor F-1 → ⋯ → Disable workflow**. Re-enable anytime.
+Repo → **Actions → Visa monitor · Bark → ⋯ → Disable workflow**. Re-enable anytime.
 (GitHub also auto-pauses scheduled workflows after 60 days with no repo commits.)
 
 ---
@@ -268,9 +265,8 @@ Repo → **Actions → visaMonitor F-1 → ⋯ → Disable workflow**. Re-enable
 
 - **Release signals.** The feed records dates other users grabbed. Availability
   can change before you open the official site.
-- **Timing drift.** GitHub delays scheduled runs under load; real cadence can be
-  5–15 min, not a strict 5.
-- **Deduplication.** Once a city, visa badge and date enter `state.json`, the same
+- **Timing drift.** GitHub may delay scheduled jobs under load. See the actual times in the Actions run history.
+- **Deduplication.** In the local CLI, once a city, visa badge and date enter `state.json`, the same
   record stays suppressed even if it disappears from the feed and later returns.
   Dates more than 180 days in the past are pruned. The Actions cache carries
   state across runs. A missing cache starts a new baseline.
