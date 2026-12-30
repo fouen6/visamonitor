@@ -3,6 +3,8 @@ import datetime as dt
 import json
 import os
 import sys
+import re
+from urllib.parse import urlsplit
 from pathlib import Path
 
 import monitor
@@ -57,9 +59,26 @@ def new_signals(current, previous):
     return hits
 
 
+def device_key(value):
+    """Accept the device key or the app's sample link. Always use the configured server."""
+    key = value.strip().strip("\u200b\ufeff").strip()
+    if "://" in key:
+        try:
+            url = urlsplit(key)
+            if url.scheme != "https" or url.netloc.lower() != urlsplit(monitor.BARK_SERVER).netloc.lower():
+                raise ValueError
+        except ValueError:
+            raise SystemExit("Bark server mismatch. Check the app's server and Actions secret.") from None
+        key = url.path.strip("/").split("/", 1)[0]
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", key) or key.lower() in {"device_key", "yourkey"}:
+        raise SystemExit("Invalid Bark device key format. Copy the device key from the app again.")
+    return key
+
+
 def send(title, body):
     if not monitor.BARK_KEY or monitor.NOTIFY_CHANNELS != ("bark",):
         raise SystemExit("Check VISA_BARK_KEY and the Bark channel in Actions settings.")
+    monitor.BARK_KEY = device_key(monitor.BARK_KEY)
     if not monitor.push_bark(title, body):
         raise SystemExit("Bark rejected the notification. Check the key and retry.")
     print("[bark] API accepted (code 200)")

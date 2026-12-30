@@ -45,7 +45,7 @@ jobs:
 
       - name: Run offline tests
         if: github.event_name == 'workflow_dispatch' && inputs.mode != 'test-push'
-        run: python3 -m unittest discover -s tests -q
+        run: python3 -m unittest discover -s tests -q -b
 
       - name: Restore last observation
         if: inputs.mode != 'test-push'

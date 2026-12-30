@@ -77,3 +77,10 @@ class ScheduledTest(unittest.TestCase):
             self.assertIn("测试", push.call_args.args[0])
             collect.assert_not_called()
             save.assert_not_called()
+
+    def test_bark_device_key_or_app_link(self):
+        self.assertEqual(scheduled.device_key("  sample-unit-key "), "sample-unit-key")
+        self.assertEqual(scheduled.device_key("https://api.day.app/sample-unit-key/body?group=1"), "sample-unit-key")
+        for invalid in ["https://example.com/sample-unit-key", "https://api.day.app/", "device key", ""]:
+            with self.assertRaises(SystemExit):
+                scheduled.device_key(invalid)
