@@ -57,6 +57,24 @@ class WindowsMinuteTests(unittest.TestCase):
             win.deliver(queue, self.queue, 1240)
             self.assertEqual(queue[0]["run_id"], 234)
 
+    def test_backup_watchdog_is_rate_limited_and_resets_on_recovery(self):
+        path = self.queue.parent / "health.json"
+        with patch.object(win, "github", return_value={"workflow_run_id": 42}) as api:
+            win.request_backup({"read": "ok"}, path, 1000)
+            win.request_backup({"read": "failed"}, path, 1060)
+            api.assert_not_called()
+            degraded = {"read": "degraded"}
+            win.request_backup(degraded, path, 1120)
+            self.assertEqual(degraded["backup"], 42)
+            self.assertEqual(api.call_args.args[1]["inputs"], {"mode": "monitor"})
+            win.request_backup({"read": "failed"}, path, 1180)
+            api.assert_called_once()
+            win.request_backup({"read": "ok"}, path, 1240)
+            win.request_backup({"read": "failed"}, path, 1500)
+            api.assert_called_once()
+            win.request_backup({"read": "failed"}, path, 1560)
+            self.assertEqual(api.call_count, 2)
+
     def test_only_validated_release_dates_reach_bark(self):
         with patch.object(scheduled, "send") as send:
             for invalid in [{}, {"abc": ["QMQ"]}, {self.day: ["untrusted"]}]:

@@ -45,14 +45,39 @@ def github(args, payload=None):
     return json.loads(response.stdout or "{}")
 
 
+def actions_path():
+    repo = os.environ["VISA_RELAY_REPO"]
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("Invalid deployment repository")
+    return f"repos/{repo}/actions"
+
+
+def request_backup(status, health_path, now):
+    """After two consecutive failed live reads, request five cloud checks."""
+    health = json.loads(health_path.read_text(encoding="utf-8")) if health_path.exists() else {}
+    if status["read"] == "ok":
+        if health.get("misses"):
+            health["misses"] = 0
+            write_json(health_path, health)
+        return
+    health["misses"] = health.get("misses", 0) + 1
+    write_json(health_path, health)
+    if health["misses"] < 2 or now < health.get("next_backup", 0):
+        return
+    flow = actions_path() + "/workflows/monitor.yml/dispatches"
+    result = github(["--method", "POST", flow, "--input", "-"],
+                    {"ref": "main", "inputs": {"mode": "monitor"}})
+    health["next_backup"] = now + 300
+    status["backup"] = result.get("workflow_run_id") or "accepted"
+    write_json(health_path, health)
+    logging.info("Requested five cloud checks, run=%s", status["backup"])
+
+
 def deliver(queue, path, now):
     """Send via workflow_dispatch only for a new signal, with durable retry on failure."""
     if not queue:
         return
-    repo = os.environ["VISA_RELAY_REPO"]
-    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo):
-        raise ValueError("Invalid deployment repository")
-    base = f"repos/{repo}/actions"
+    base = actions_path()
     flow = f"{base}/workflows/windows-bark.yml"
     # Confirm previous submissions on later ticks, without blocking the next scrape.
     for item in list(queue):
@@ -147,6 +172,11 @@ def run():
         except Exception as exc:
             status["delivery"] = "failed"
             logging.error("Delivery deferred: %s", type(exc).__name__)
+    try:
+        request_backup(status, folder / "health.json", time.time())
+    except Exception as exc:
+        status["backup"] = "unavailable"
+        logging.error("Cloud backup unavailable: %s", type(exc).__name__)
     status["ended"] = dt.datetime.now(visabida.BEIJING).isoformat(timespec="seconds")
     if log_file.exists() and log_file.stat().st_size > 4_000_000:
         log_file.replace(folder / "checks.previous.jsonl")

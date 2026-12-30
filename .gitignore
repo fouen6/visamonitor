@@ -10,4 +10,5 @@ checks.jsonl
 checks.previous.jsonl
 outbox.json
 test-delivery.json
+health.json
 *.pending

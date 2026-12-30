@@ -1,6 +1,26 @@
 # visaMonitor — US visa appointment monitor
 
-## 这个 Fork 的云端部署
+## 查看每分钟检查记录
+
+Windows 任务计划程序中的 `VisaMonitor-*` 任务每分钟运行一次 [windows_minute.py](windows_minute.py)，从本机配置读取监测范围。电脑保持登录、联网、唤醒时，锁屏后也能检查。睡眠、关机、退出账号或网络中断都会产生空档。
+
+在 PowerShell 里查看最近的检查时间、来源和新增条数（北京时间）。
+
+```powershell
+$task = Get-ScheduledTask -TaskName 'VisaMonitor-*' | Where-Object { $_.Actions.Arguments -like '*windows_minute.py*' }
+$task | Get-ScheduledTaskInfo
+Get-Content -LiteralPath (Join-Path $task.Actions[0].WorkingDirectory 'checks.jsonl') -Tail 10 -Encoding UTF8
+```
+
+每行代表一次实际检查。`read=ok` 表示读取了主要数据源，`new` 表示新增日期数。首次运行以已有预约成功记录为基准。公开记录中的日期只代表放号线索，实际余号要在官方系统确认。
+
+发现新信号后，本机通过当前 Windows 用户登录的 GitHub CLI 提交公开日期和来源。[Windows 通知工作流](https://github.com/fouen6/visamonitor/actions/workflows/windows-bark.yml) 使用仓库里的 Bark 密钥推送。请保持 `gh` 登录有效。通知失败后，本机会保留待发记录并重试。普通的本机检查只写本机日志。
+
+连续两次读取主数据源失败且本机仍能连接 GitHub 时，脚本请求云端检查 5 次。请求之间至少间隔 5 分钟。这些自动请求在 GitHub 里显示为 `workflow_dispatch`。GitHub 自身定时触发的任务标记为 `schedule`。两端各自保存去重记录，同一新号源偶尔可能分别提醒一次。
+
+可在任务计划程序里对上述任务选择“禁用”或“启用”。暂停全部检查时，还需暂停下方云端监测工作流。
+
+## 云端备用监测
 
 打开 [Actions → Visa monitor · Bark](https://github.com/fouen6/visamonitor/actions/workflows/monitor.yml)，点 **Run workflow** 并选择 `main`。
 
