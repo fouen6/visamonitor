@@ -86,6 +86,35 @@ def send(title, body):
     print("[bark] API accepted (code 200)")
 
 
+def windows_notice(raw):
+    """Format the local checker's structured signals here, where Bark is configured."""
+    check_target()
+    target = monitor.target_label()
+    if raw == "test":
+        send("美签提醒 · Windows 联调测试", f"{target} 本机定时检查和云端通知通道测试。")
+        return
+    if len(raw) > 8192:
+        raise SystemExit("Unexpected signal size")
+    hits = json.loads(raw)
+    if not isinstance(hits, dict) or not 1 <= len(hits) <= 100:
+        raise SystemExit("Invalid signal batch")
+    today = dt.datetime.now(visabida.BEIJING).date()
+    lines = []
+    for day in sorted(hits):
+        sources = hits[day]
+        if not isinstance(sources, list) or not 1 <= len(sources) <= 2 or any(
+            source not in ("QMQ", "VisaBida") for source in sources
+        ):
+            raise SystemExit("Unknown public source")
+        if dt.date.fromisoformat(day).isoformat() != day:
+            raise SystemExit("Invalid signal date")
+        if day >= today.isoformat():
+            lines.append(f"{day} · {' / '.join(sources)}")
+    if lines:
+        lines.append("公开平台出现新记录，点此到官方预约系统确认余号。")
+        send(f"{target} · 美签放号提醒", "\n".join(lines))
+
+
 def record_interval(state, started):
     """Measure gaps across runs using the same restored state as alert deduplication."""
     previous = state.get("poll_started") or state.get("last_checked")
@@ -163,5 +192,7 @@ def run_checks(mode):
 if __name__ == "__main__":
     if sys.argv[1] == "workflow":
         run_checks(sys.argv[2])
+    elif sys.argv[1] == "windows-bark":
+        windows_notice(os.environ["RELEASE_SIGNAL"])
     else:
         main(sys.argv[1])

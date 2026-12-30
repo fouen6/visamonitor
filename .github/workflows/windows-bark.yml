@@ -1,0 +1,35 @@
+name: Windows monitor · Bark
+run-name: Windows signal ${{ inputs.notice_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      notice_id:
+        description: "Unique delivery request ID"
+        type: string
+        required: true
+      signal:
+        description: "Validated dates and public sources, or test"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Deliver local signal to Bark
+        env:
+          VISA_BARK_KEY: ${{ secrets.VISA_BARK_KEY }}
+          VISA_CITIES: ${{ secrets.VISA_CITIES }}
+          VISA_TYPE: ${{ secrets.VISA_TYPE }}
+          VISA_NOTIFY_CHANNELS: bark
+          RELEASE_SIGNAL: ${{ inputs.signal }}
+        run: python3 -u scheduled.py windows-bark

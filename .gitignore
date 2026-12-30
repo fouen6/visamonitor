@@ -5,3 +5,9 @@ __pycache__/
 history.jsonl
 state.json
 observations.json
+windows-settings.json
+checks.jsonl
+checks.previous.jsonl
+outbox.json
+test-delivery.json
+*.pending
